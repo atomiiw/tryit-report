@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TryIt — Pipeline Friction &amp; Failure Report</title>
+<style>
+/* ─────────────────────────────────────────────────────────────
+   Palette roles. Ordinal blue ramp (stage depth) + fixed status.
+   Validated: node validate_palette.js --ordinal
+     light  #86b6ef,#5598e7,#2a78d6,#1c5cab,#104281  → ALL PASS
+     dark   #9ec5f4,#6da7ec,#3987e5,#256abf,#184f95  → ALL PASS
+   Status subset good/warning/critical → CVD ΔE 11.3, normal ΔE 27.6 PASS
+   Contrast WARN on #fab219 (1.79 light) and de-emphasis #c3c2b7 (1.75)
+   → relief shipped: visible direct labels + icon/label pairing + table view
+   ───────────────────────────────────────────────────────────── */
+.viz-root{
+  color-scheme: light;
+  --surface-1:#fcfcfb; --page:#f9f9f7;
+  --text-primary:#0b0b0b; --text-secondary:#52514e; --text-muted:#898781;
+  --grid:#e1e0d9; --axis:#c3c2b7; --border:rgba(11,11,11,0.10);
+  --deemph:#c3c2b7;
+  --d1:#86b6ef; --d2:#5598e7; --d3:#2a78d6; --d4:#1c5cab; --d5:#104281;
+  --accent:#2a78d6;
+  --good:#0ca30c; --warning:#fab219; --critical:#d03b3b;
+  --good-ink:#006300;
+}
+@media (prefers-color-scheme: dark){
+  :root:where(:not([data-theme="light"])) .viz-root{
+    color-scheme: dark;
+    --surface-1:#1a1a19; --page:#0d0d0d;
+    --text-primary:#ffffff; --text-secondary:#c3c2b7; --text-muted:#898781;
+    --grid:#2c2c2a; --axis:#383835; --border:rgba(255,255,255,0.10);
+    --deemph:#54534e;
+    --d1:#9ec5f4; --d2:#6da7ec; --d3:#3987e5; --d4:#256abf; --d5:#184f95;
+    --accent:#3987e5;
+    --good:#0ca30c; --warning:#fab219; --critical:#d03b3b;
+    --good-ink:#0ca30c;
+  }
+}
+:root[data-theme="dark"] .viz-root{
+  color-scheme: dark;
+  --surface-1:#1a1a19; --page:#0d0d0d;
+  --text-primary:#ffffff; --text-secondary:#c3c2b7; --text-muted:#898781;
+  --grid:#2c2c2a; --axis:#383835; --border:rgba(255,255,255,0.10);
+  --deemph:#54534e;
+  --d1:#9ec5f4; --d2:#6da7ec; --d3:#3987e5; --d4:#256abf; --d5:#184f95;
+  --accent:#3987e5;
+  --good:#0ca30c; --warning:#fab219; --critical:#d03b3b;
+  --good-ink:#0ca30c;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background:var(--page); color:var(--text-primary);
+  -webkit-font-smoothing:antialiased;
+}
+.viz-root{background:var(--page); min-height:100vh; padding:32px 24px 72px}
+.wrap{max-width:1140px; margin:0 auto}
+
+/* header */
+.topbar{display:flex; justify-content:space-between; align-items:flex-start; gap:24px; flex-wrap:wrap; margin-bottom:28px}
+h1{font-size:23px; font-weight:640; letter-spacing:-.015em; margin:0 0 7px}
+.sub{font-size:13px; color:var(--text-secondary); line-height:1.6; max-width:660px}
+.prov{font-size:11.5px; color:var(--text-muted); margin-top:9px; line-height:1.65}
+.controls{display:flex; gap:8px; flex-shrink:0}
+button.ctl{
+  font:inherit; font-size:12px; font-weight:520; color:var(--text-secondary);
+  background:var(--surface-1); border:1px solid var(--border); border-radius:7px;
+  padding:7px 12px; cursor:pointer;
+}
+button.ctl:hover{color:var(--text-primary)}
+button.ctl[aria-pressed="true"]{color:var(--text-primary); border-color:var(--axis)}
+
+/* cards */
+.card{
+  background:var(--surface-1); border:1px solid var(--border); border-radius:12px;
+  padding:22px 24px; margin-bottom:18px;
+}
+.card > h2{
+  font-size:14.5px; font-weight:620; margin:0 0 4px; letter-spacing:-.01em;
+}
+.card > .note{font-size:12.5px; color:var(--text-secondary); line-height:1.6; margin:0 0 20px; max-width:800px}
+
+/* hero + kpi */
+.heroRow{display:grid; grid-template-columns:minmax(220px,1fr) 2.1fr; gap:24px; align-items:center}
+.hero .lab{font-size:12px; color:var(--text-secondary); margin-bottom:6px}
+.hero .fig{font-size:60px; font-weight:660; line-height:1; letter-spacing:-.03em}
+.hero .cap{font-size:12px; color:var(--text-muted); margin-top:9px; line-height:1.55}
+.kpis{display:grid; grid-template-columns:repeat(auto-fit,minmax(148px,1fr)); gap:14px}
+.kpi{border-left:2px solid var(--grid); padding-left:13px}
+.kpi .lab{font-size:11.5px; color:var(--text-secondary); line-height:1.4; margin-bottom:5px}
+.kpi .val{font-size:25px; font-weight:620; line-height:1; letter-spacing:-.02em}
+.kpi .dlt{font-size:11.5px; color:var(--text-muted); margin-top:5px; line-height:1.45}
+.kpi .dlt.good{color:var(--good-ink); font-weight:560}
+
+/* pipeline */
+.pipe{display:flex; flex-direction:column}
+.prow{display:grid; grid-template-columns:212px 1fr 128px; gap:14px; align-items:center; padding:5px 0}
+.prow .plabel{font-size:12.5px; color:var(--text-primary); line-height:1.35; text-align:right}
+.prow .plabel .meta{display:block; font-size:11px; color:var(--text-muted); margin-top:2px}
+.track{position:relative; height:24px; display:flex; align-items:center}
+.bar{
+  height:22px; border-radius:0 4px 4px 0; position:relative;
+  min-width:3px; transition:filter .12s ease;
+}
+.track:hover .bar, .track:focus-visible .bar{filter:brightness(1.09)}
+.track:focus-visible{outline:2px solid var(--accent); outline-offset:3px; border-radius:4px}
+.barval{
+  position:absolute; left:100%; margin-left:9px; top:50%; transform:translateY(-50%);
+  font-size:12.5px; font-weight:600; color:var(--text-primary); white-space:nowrap;
+  font-variant-numeric:tabular-nums;
+}
+.pct{font-size:11.5px; color:var(--text-muted); font-variant-numeric:tabular-nums}
+.loss{display:flex; align-items:center; gap:6px; font-size:11.5px; font-variant-numeric:tabular-nums}
+.loss .amt{font-weight:600; color:var(--text-secondary)}
+.loss.sev .amt{color:var(--critical)}
+.loss .ic{width:13px; height:13px; flex-shrink:0}
+
+/* branch grouping */
+.branchWrap{
+  position:relative; margin:9px 0 9px 0; padding:11px 0 11px 0;
+  border-top:1px solid var(--grid); border-bottom:1px solid var(--grid);
+}
+.branchHead{
+  display:grid; grid-template-columns:212px 1fr; gap:14px; margin-bottom:7px;
+}
+.branchHead .t{
+  grid-column:2; font-size:11px; font-weight:600; color:var(--text-secondary);
+  text-transform:uppercase; letter-spacing:.055em;
+}
+.branchHead .t span{display:block; text-transform:none; letter-spacing:0; font-weight:400; color:var(--text-muted); margin-top:3px; font-size:11.5px}
+.gname{
+  font-size:11px; font-weight:660; color:var(--text-secondary);
+  padding-left:226px; margin:9px 0 3px; letter-spacing:.03em;
+}
+.gname:first-of-type{margin-top:0}
+
+/* gate callout chips */
+.gate{
+  display:inline-flex; align-items:center; gap:5px; font-size:10.5px; font-weight:640;
+  padding:2px 7px; border-radius:5px; letter-spacing:.03em; white-space:nowrap;
+}
+.gate.p0{background:rgba(208,59,59,.13); color:var(--critical)}
+.gate.ok{background:rgba(12,163,12,.13); color:var(--good-ink)}
+
+/* legend */
+.legend{display:flex; flex-wrap:wrap; gap:16px; margin-top:20px; padding-top:15px; border-top:1px solid var(--grid)}
+.lgi{display:flex; align-items:center; gap:7px; font-size:11.5px; color:var(--text-secondary)}
+.lgi .sw{width:13px; height:13px; border-radius:3px; flex-shrink:0}
+.lgi .swline{width:15px; height:2px; border-radius:1px; flex-shrink:0}
+/* standalone icons in the legend need their own box — .loss .ic doesn't reach them */
+.legend .ic{width:14px; height:14px; flex-shrink:0}
+
+/* loss ranking */
+.rank{display:flex; flex-direction:column; gap:2px}
+.rrow{display:grid; grid-template-columns:236px 1fr 118px; gap:14px; align-items:center; padding:4px 0}
+.rrow .rl{font-size:12.5px; text-align:right; line-height:1.35}
+.rrow .rl .meta{display:block; font-size:10.5px; color:var(--text-muted); margin-top:2px}
+.rbar{height:20px; border-radius:0 4px 4px 0; min-width:3px; position:relative}
+.rtail{font-size:11.5px; color:var(--text-muted); font-variant-numeric:tabular-nums}
+
+/* meters / failure rates */
+.mgrid{display:grid; grid-template-columns:repeat(auto-fit,minmax(316px,1fr)); gap:19px}
+.meter .mhead{display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin-bottom:7px}
+.meter .mname{font-size:12.5px; font-weight:560; display:flex; align-items:center; gap:6px}
+.meter .mval{font-size:15px; font-weight:660; font-variant-numeric:tabular-nums; white-space:nowrap}
+.mtrack{height:8px; border-radius:4px; overflow:hidden; position:relative}
+.mfill{height:100%; border-radius:4px}
+.meter .mfoot{font-size:11.5px; color:var(--text-secondary); line-height:1.55; margin-top:8px}
+.statusIc{width:14px; height:14px; flex-shrink:0}
+
+/* blind spots */
+.blind{display:grid; grid-template-columns:repeat(auto-fit,minmax(268px,1fr)); gap:16px}
+.bs{border-left:2px solid var(--critical); padding:1px 0 1px 13px}
+.bs.warn{border-left-color:var(--warning)}
+.bs .n{font-size:12.5px; font-weight:580; margin-bottom:4px}
+.bs .d{font-size:11.5px; color:var(--text-secondary); line-height:1.6}
+.bs code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10.5px; background:var(--page); padding:1px 4px; border-radius:3px; border:1px solid var(--border)}
+
+/* takes */
+.take{
+  margin-top:20px; padding:15px 17px; border-radius:9px;
+  background:var(--page); border:1px solid var(--border);
+}
+.take .tl{
+  font-size:10.5px; font-weight:680; letter-spacing:.07em; text-transform:uppercase;
+  color:var(--text-muted); margin-bottom:7px;
+}
+.take p{font-size:12.5px; line-height:1.68; margin:0 0 9px; color:var(--text-primary)}
+.take p:last-child{margin-bottom:0}
+.take strong{font-weight:620}
+.take em{font-style:normal; color:var(--critical); font-weight:600}
+
+/* table view */
+.tv{display:none}
+.tv.on{display:block}
+table{width:100%; border-collapse:collapse; font-size:12px}
+caption{text-align:left; font-size:12px; font-weight:600; padding:0 0 9px; color:var(--text-secondary)}
+th,td{padding:7px 11px; text-align:right; border-bottom:1px solid var(--grid); font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left; font-variant-numeric:normal}
+thead th{font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; color:var(--text-muted); font-weight:620; border-bottom:1px solid var(--axis)}
+tbody tr:hover{background:var(--page)}
+.tblwrap + .tblwrap{margin-top:26px}
+
+/* tooltip */
+#tip{
+  position:fixed; pointer-events:none; opacity:0; transition:opacity .1s ease;
+  background:var(--surface-1); border:1px solid var(--axis); border-radius:8px;
+  padding:9px 11px; font-size:12px; box-shadow:0 5px 18px rgba(0,0,0,.14);
+  z-index:99; max-width:264px; line-height:1.5;
+}
+#tip.on{opacity:1}
+#tip .tv1{font-size:15px; font-weight:660; font-variant-numeric:tabular-nums; margin-bottom:2px}
+#tip .tk{display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--text-secondary)}
+#tip .tk .swline{width:14px; height:2px; border-radius:1px; flex-shrink:0}
+#tip .tx{font-size:11px; color:var(--text-muted); margin-top:5px; line-height:1.5}
+
+footer{margin-top:26px; font-size:11px; color:var(--text-muted); line-height:1.75}
+.sr{position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0}
+@media (max-width:760px){
+  .heroRow{grid-template-columns:1fr}
+  .prow{grid-template-columns:128px 1fr 96px; gap:9px}
+  .prow .plabel{font-size:11.5px}
+  .bgroup .gname{padding-left:0}
+  .rrow{grid-template-columns:150px 1fr 74px}
+  .branchHead{grid-template-columns:128px 1fr}
+}
+</style>
+</head>
+<body data-palette="#86b6ef,#5598e7,#2a78d6,#1c5cab,#104281">
+<div class="viz-root">
+<div class="wrap">
+
+  <div class="topbar">
+    <div>
+      <h1>TryIt — pipeline friction &amp; failure report</h1>
+      <div class="sub">Where the product loses people, ranked, with failure rates separated from abandonment. The two stages that cost the most are both <strong>onboarding gates that precede any value</strong>; the technical core downstream is healthy.</div>
+      <div class="prov">
+        Vercel Web Analytics · project <code>try-it-webapp-duke</code> · 2026-02-23 → 2026-08-28 (186 days)<br>
+        165 unique visitors · 265 sessions · 0.89 visitors/day · event semantics attributed against <code>webapp@2026-04-10</code>
+      </div>
+    </div>
+    <div class="controls">
+      <button class="ctl" id="tblBtn" aria-pressed="false">Table view</button>
+      <button class="ctl" id="thBtn">Dark</button>
+    </div>
+  </div>
+
+  <!-- ══ HERO + KPI ══ -->
+  <div class="card">
+    <div class="heroRow">
+      <div class="hero">
+        <div class="lab">End-to-end conversion</div>
+        <div class="fig">7.9%</div>
+        <div class="cap">13 of 165 visitors reached confirmed value delivery<br>(received a try-on image and compared fits)</div>
+      </div>
+      <div class="kpis">
+        <div class="kpi">
+          <div class="lab">Visitors</div>
+          <div class="val">165</div>
+          <div class="dlt">265 sessions · 186 days</div>
+        </div>
+        <div class="kpi">
+          <div class="lab">Try-on intent</div>
+          <div class="val">92%</div>
+          <div class="dlt good">▲ healthy — 23 of 25</div>
+        </div>
+        <div class="kpi">
+          <div class="lab">Never tapped upload</div>
+          <div class="val">120</div>
+          <div class="dlt">72.7% of all visitors</div>
+        </div>
+        <div class="kpi">
+          <div class="lab">Mobile share</div>
+          <div class="val">68%</div>
+          <div class="dlt">112 of 165 · in-store proxy</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ PIPELINE ══ -->
+  <div class="card">
+    <h2>The pipeline, and where it leaks</h2>
+    <p class="note">Bar length = unique visitors reaching that stage. Shade = stage depth (ordinal ramp). The right column is the loss <em style="font-style:normal;color:inherit">into</em> that stage. <strong>Photo and scan are parallel prerequisites, not sequential steps</strong> — 41 visitors opened the scanner while only 34 completed a photo, so their losses are independent measurements and do not sum.</p>
+
+    <div class="pipe" id="pipe"></div>
+
+    <div class="legend">
+      <div class="lgi"><span class="sw" style="background:var(--d1)"></span>Entry</div>
+      <div class="lgi"><span class="sw" style="background:var(--d2)"></span>Engaged</div>
+      <div class="lgi"><span class="sw" style="background:var(--d3)"></span>Required inputs</div>
+      <div class="lgi"><span class="sw" style="background:var(--d4)"></span>Try-on</div>
+      <div class="lgi"><span class="sw" style="background:var(--d5)"></span>Value delivered</div>
+      <div class="lgi"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="#d03b3b" stroke-width="1.6"/><path d="M8 4.6v4.2M8 11.1v.6" stroke="#d03b3b" stroke-width="1.7" stroke-linecap="round"/></svg>P0 gate — largest addressable loss</div>
+    </div>
+
+    <div class="take">
+      <div class="tl">The take</div>
+      <p><strong>Two gates account for nearly all loss, and neither is the AI.</strong> The photo-first gate sheds 76 of 121 engaged visitors (62.8%) — the app demands a photograph of a third party before demonstrating anything. Then the crop step sheds a further 11 of 45 who did tap upload.</p>
+      <p><strong>Everything after the gates works.</strong> 92% of visitors who obtained a valid scan went on to request a try-on. Intent was never the constraint — sequencing is. A flow that let people scan an item and see a sample result <em>before</em> demanding a photo attacks the single largest loss in the product.</p>
+    </div>
+  </div>
+
+  <!-- ══ LOSS RANKING ══ -->
+  <div class="card">
+    <h2>Visitors lost per gate</h2>
+    <p class="note">Independent measurements at each transition — not a partition of 165, because the photo and scan branches run in parallel. Emphasis marks the largest single loss.</p>
+    <div class="rank" id="rank"></div>
+    <div class="legend">
+      <div class="lgi"><span class="sw" style="background:var(--accent)"></span>Largest addressable loss</div>
+      <div class="lgi"><span class="sw" style="background:var(--deemph)"></span>Other transitions</div>
+      <div class="lgi"><span class="sw" style="background:var(--deemph);opacity:.5"></span>Upper bound only — instrumentation missing</div>
+    </div>
+    <div class="take">
+      <div class="tl">The take</div>
+      <p>The ranking says the work is <strong>onboarding, not engineering</strong>. The top two rows (76 + 44 = 120 visitors) are people who never supplied a photo — a flow-design loss. The scan branch (16) and the cropper (11) are next, and both are cheap fixes. The ≤10 lost after try-on is <em>unmeasurable</em> with current telemetry.</p>
+    </div>
+  </div>
+
+  <!-- ══ FAILURE RATES ══ -->
+  <div class="card">
+    <h2>Failure rates, by event</h2>
+    <p class="note">Event-level rates, separated from visitor abandonment. <strong>The fill always encodes the number shown</strong> — red bars are failure rates (lower is better), green bars are success rates (higher is better). Each carries an icon and a written severity label, so colour alone never carries the state.</p>
+    <div class="mgrid" id="meters"></div>
+    <div class="take">
+      <div class="tl">The take</div>
+      <p><strong>The failure you feared is not the failure you have.</strong> Duke API product resolution runs at 94.3% and try-on intent at 92% — the downstream stack is the healthiest part of the product. The two genuine failure rates are the <strong>upload-completion gap (32.9%)</strong> and the <strong>UPC→SKU table miss (≤21.3%)</strong>.</p>
+      <p>The UPC miss is <strong>restock drift</strong>, and it is the one with a free fix: the event already logs the offending barcode as <code style="font-size:11px">{ upc: result.matchedUpc }</code>. Extracting the distinct values yields the exact list of unmapped in-store items — turning shelf-walking into a data-driven sync request.</p>
+      <p><strong>Generation success is not on this list because it cannot be measured.</strong> Reporting it as 3/23 would be wrong by roughly 4×.</p>
+    </div>
+  </div>
+
+  <!-- ══ BLIND SPOTS ══ -->
+  <div class="card">
+    <h2>Instrumentation blind spots</h2>
+    <p class="note">Ranked by cost of not knowing. Three of the four current explanations for why users drop are <strong>unfalsifiable</strong> with today's telemetry — which is why measurement should land before any redesign.</p>
+    <div class="blind">
+      <div class="bs">
+        <div class="n">1 · Generation success rate</div>
+        <div class="d"><code>tryon_success</code> was added 2026-03-30 and removed 2026-04-02 — live for <strong>3 of 186 days</strong>. Its 3 visitors are a sampling artifact, not an 87% failure rate. Floor of ≥13 of 23 (56.5%) received images, inferred from <code>fit_toggle</code> requiring a rendered result. No ceiling available.</div>
+      </div>
+      <div class="bs">
+        <div class="n">2 · Generation latency</div>
+        <div class="d">Never instrumented. The ~22s figure is an engineering estimate from <code>MAX_RETRIES = 10</code> (<code>tryOnService.ts:397</code>), not a measurement. <strong>Abandonment during the wait is unmeasurable</strong> — the leading hypothesis for churn remains untested.</div>
+      </div>
+      <div class="bs">
+        <div class="n">3 · Cropper cancellation</div>
+        <div class="d"><code>handleCropCancel</code> emits no event, so the 32.9% upload gap cannot be split between "declined to supply a photo" (user intent) and "abandoned the cropper" (product defect). One line of code resolves it.</div>
+      </div>
+      <div class="bs warn">
+        <div class="n">4 · Barcode decode failure</div>
+        <div class="d">No event exists — the <code>NotFoundException</code> branch is deliberately silent. "Phone cameras can't read garment tags" is <strong>untested by this dataset</strong>; it is only inferred from give-ups, which conflate "couldn't decode" with "changed my mind".</div>
+      </div>
+      <div class="bs warn">
+        <div class="n">5 · <code>scan_failure</code> has two causes</div>
+        <div class="d">UPC-not-in-table (<code>:198</code>) and camera-permission-denied (<code>:244</code>) share one event name, separable only by property. This makes 21.3% an <strong>upper bound</strong>. Splitting it is the highest-value next data pull.</div>
+      </div>
+      <div class="bs warn">
+        <div class="n">6 · Silent image-processing errors</div>
+        <div class="d">Two paths fail with no telemetry: <code>img.onerror → resolve(null)</code> and the enclosing <code>catch → return null</code>. A user whose photo fails to process gets nothing, and nothing is recorded.</div>
+      </div>
+    </div>
+    <div class="take">
+      <div class="tl">The take</div>
+      <p><strong>Fix measurement before product.</strong> Items 3–6 are roughly six lines of tracking code and would convert the three largest open questions from opinion into data. Shipping a redesign first means you will not be able to tell whether it worked.</p>
+    </div>
+  </div>
+
+  <!-- ══ TABLE VIEW ══ -->
+  <div class="card tv" id="tv">
+    <h2>Table view</h2>
+    <p class="note">The WCAG-clean equivalent — every plotted value is reachable here without hover or colour.</p>
+    <div class="tblwrap"><table id="t1"><caption>Pipeline — unique visitors by stage</caption></table></div>
+    <div class="tblwrap"><table id="t2"><caption>Visitors lost per gate</caption></table></div>
+    <div class="tblwrap"><table id="t3"><caption>Failure rates by event</caption></table></div>
+    <div class="tblwrap"><table id="t4"><caption>Raw event export — visitors and total events</caption></table></div>
+  </div>
+
+  <footer>
+    Palette validated with <code>validate_palette.js --ordinal</code>: light ramp <code>#86b6ef,#5598e7,#2a78d6,#1c5cab,#104281</code> and dark ramp <code>#9ec5f4,#6da7ec,#3987e5,#256abf,#184f95</code> — all checks pass in both modes. Status subset good/warning/critical: CVD ΔE 11.3, normal-vision ΔE 27.6 (pass). Contrast warnings on <code>#fab219</code> (1.79:1) and de-emphasis <code>#c3c2b7</code> (1.75:1) are relieved by visible direct labels, icon + label status pairing, and this table view.<br>
+    <code>fit_toggle</code> event total (712 across 13 visitors = 54.8 each) excluded as dev-contaminated; visitor count retained. <code>tryon_success</code> excluded entirely — 3-day production window.
+  </footer>
+</div>
+</div>
+
+<div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+"use strict";
+
+var MAX = 165;
+// Plot occupies a fraction of the track so the tip label always has room to sit
+// outside the data-end without colliding with the next column (never clipped).
+var PLOT_P = 92, PLOT_R = 86;
+var VIZ = document.querySelector(".viz-root");
+// CSS custom properties live on .viz-root, not documentElement — read them there.
+function role(name, fallback){
+  var v = getComputedStyle(VIZ).getPropertyValue(name);
+  v = v && v.trim();
+  return v ? v : fallback;
+}
+
+// ─── pipeline model. depth drives the ordinal shade. ───
+var PIPE = [
+  {k:"open",  label:"App opened",              meta:"session start",              v:165, depth:1, denom:null, loss:null, pctOf:"165 visitors"},
+  {k:"eng",   label:"Engaged",                 meta:"fired time_on_page",         v:121, depth:2, denom:165, loss:44,  lossPct:26.7, of:"of opened"},
+  {k:"br",    branchStart:true, title:"Two required inputs — parallel, not sequential",
+              subtitle:"A try-on needs both a photo and a scanned item. Visitors attempted them in either order, so these branches overlap."},
+  {k:"pa",    label:"Photo — upload tapped",   meta:"picture_upload_attempt",     v:45,  depth:3, denom:121, loss:76, lossPct:62.8, of:"of engaged", gate:"P0", group:"Photo branch"},
+  {k:"pc",    label:"Photo — crop completed",  meta:"picture_upload_success",     v:34,  depth:3, denom:45,  loss:11, lossPct:24.4, of:"of tapped", gate:"P0"},
+  {k:"sa",    label:"Scan — scanner opened",   meta:"scan_attempt",               v:41,  depth:3, denom:null,loss:null, group:"Scan branch", note:"3.05 opens per visitor"},
+  {k:"ss",    label:"Scan — valid scan",       meta:"scan_success",               v:25,  depth:3, denom:41,  loss:16, lossPct:39.0, of:"of scanners", gate:"P1"},
+  {k:"br2",   branchEnd:true},
+  {k:"tc",    label:"Try-on requested",        meta:"tryon_click",                v:23,  depth:4, denom:25,  loss:2,  lossPct:8.0, of:"of valid scans", ok:true},
+  {k:"ft",    label:"Fits compared",           meta:"fit_toggle · floor",         v:13,  depth:5, denom:23,  loss:10, lossPct:43.5, of:"of try-ons", bound:true},
+  {k:"sh",    label:"Result shared",           meta:"share_attempt",              v:5,   depth:5, denom:13,  loss:8,  lossPct:61.5, of:"of comparers"}
+];
+
+var ICON_ALERT = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="#d03b3b" stroke-width="1.6"/><path d="M8 4.6v4.2M8 11.1v.6" stroke="#d03b3b" stroke-width="1.7" stroke-linecap="round"/></svg>';
+
+function el(tag, cls){ var e=document.createElement(tag); if(cls) e.className=cls; return e; }
+
+// ─── tooltip ───
+var tip = document.getElementById("tip");
+function showTip(html, x, y){
+  tip.innerHTML = html;
+  tip.classList.add("on"); tip.setAttribute("aria-hidden","false");
+  var r = tip.getBoundingClientRect();
+  var nx = x + 15, ny = y - r.height/2;
+  if(nx + r.width > window.innerWidth - 12) nx = x - r.width - 15;
+  if(ny < 8) ny = 8;
+  if(ny + r.height > window.innerHeight - 8) ny = window.innerHeight - r.height - 8;
+  tip.style.left = nx+"px"; tip.style.top = ny+"px";
+}
+function hideTip(){ tip.classList.remove("on"); tip.setAttribute("aria-hidden","true"); }
+
+function bindTip(node, build){
+  function mv(e){
+    var pt = e.touches ? e.touches[0] : e;
+    showTip(build(), pt.clientX, pt.clientY);
+  }
+  node.addEventListener("pointermove", mv);
+  node.addEventListener("pointerleave", hideTip);
+  node.addEventListener("focus", function(){
+    var r = node.getBoundingClientRect();
+    showTip(build(), r.right, r.top + r.height/2);
+  });
+  node.addEventListener("blur", hideTip);
+}
+
+// value-leads tooltip body; labels via textContent-safe assembly
+function tipHTML(valueTxt, keyColor, keyTxt, extraTxt){
+  var d = el("div");
+  var v = el("div","tv1"); v.textContent = valueTxt; d.appendChild(v);
+  var k = el("div","tk");
+  var sw = el("span","swline"); sw.style.background = keyColor; k.appendChild(sw);
+  var kt = el("span"); kt.textContent = keyTxt; k.appendChild(kt);
+  d.appendChild(k);
+  if(extraTxt){ var x = el("div","tx"); x.textContent = extraTxt; d.appendChild(x); }
+  return d.innerHTML;
+}
+
+// ─── render pipeline ───
+var pipeHost = document.getElementById("pipe");
+var curBranch = null, curGroupName = null;
+
+PIPE.forEach(function(s){
+  if(s.branchStart){
+    curBranch = el("div","branchWrap");
+    var h = el("div","branchHead");
+    var t = el("div","t");
+    t.textContent = s.title;
+    var sp = el("span"); sp.textContent = s.subtitle; t.appendChild(sp);
+    h.appendChild(t); curBranch.appendChild(h);
+    pipeHost.appendChild(curBranch);
+    return;
+  }
+  if(s.branchEnd){ curBranch = null; curGroupName = null; return; }
+
+  var host = curBranch || pipeHost;
+
+  if(s.group && s.group !== curGroupName){
+    curGroupName = s.group;
+    var g = el("div","gname"); g.textContent = s.group; host.appendChild(g);
+  }
+
+  var row = el("div","prow");
+
+  // label
+  var lab = el("div","plabel");
+  var lt = el("span"); lt.textContent = s.label; lab.appendChild(lt);
+  var m = el("span","meta"); m.textContent = s.meta; lab.appendChild(m);
+  row.appendChild(lab);
+
+  // bar
+  var track = el("div","track");
+  track.tabIndex = 0;
+  track.setAttribute("role","img");
+  track.setAttribute("aria-label", s.label+": "+s.v+" visitors, "+(s.v/MAX*100).toFixed(1)+"% of 165");
+  var bar = el("div","bar");
+  bar.style.width = (s.v / MAX * PLOT_P) + "%";
+  bar.style.background = "var(--d"+s.depth+")";
+  if(s.bound) bar.style.opacity = ".62";
+  var bv = el("span","barval");
+  bv.textContent = s.v;
+  bar.appendChild(bv);
+  track.appendChild(bar);
+
+  bindTip(track, function(){
+    var extra = (s.v/MAX*100).toFixed(1)+"% of the 165 who opened the app";
+    if(s.note) extra += " · " + s.note;
+    if(s.bound) extra += " · floor only — instrumentation missing";
+    return tipHTML(s.v + " visitors", role("--d"+s.depth, "#2a78d6"), s.label, extra);
+  });
+  row.appendChild(track);
+
+  // loss
+  var lo = el("div","loss");
+  if(s.loss != null){
+    if(s.gate === "P0") lo.className = "loss sev";
+    var ic = el("span");
+    if(s.gate === "P0"){ ic.innerHTML = ICON_ALERT; lo.appendChild(ic); }
+    var a = el("span","amt");
+    a.textContent = (s.bound ? "≤ −" : "−") + s.loss;
+    lo.appendChild(a);
+    var p = el("span","pct");
+    p.textContent = s.lossPct.toFixed(1) + "%";
+    lo.appendChild(p);
+  } else if(s.ok){
+    var okc = el("span","gate ok"); okc.textContent = "92% PASS"; lo.appendChild(okc);
+  }
+  row.appendChild(lo);
+
+  host.appendChild(row);
+
+  // gate chip row
+  if(s.gate === "P0" && s.k === "pa"){
+    var c = el("div","prow");
+    c.appendChild(el("div"));
+    var cc = el("div");
+    var chip = el("span","gate p0"); chip.textContent = "P0 · LARGEST LOSS IN THE PRODUCT";
+    cc.appendChild(chip);
+    c.appendChild(cc); c.appendChild(el("div"));
+    host.appendChild(c);
+  }
+});
+
+// ─── loss ranking (emphasis form) ───
+var RANK = [
+  {label:"Photo-first gate",       meta:"engaged → upload tapped",       v:76, top:true},
+  {label:"Landing drop-off",       meta:"opened → engaged",              v:44},
+  {label:"Scan branch",            meta:"scanner opened → valid scan",   v:16},
+  {label:"Crop step",              meta:"upload tapped → completed",     v:11},
+  {label:"Post-try-on",            meta:"try-on → fits compared",        v:10, bound:true},
+  {label:"Try-on request",         meta:"valid scan → try-on",           v:2}
+];
+var RMAX = 76;
+var rankHost = document.getElementById("rank");
+RANK.forEach(function(r){
+  var row = el("div","rrow");
+  var l = el("div","rl");
+  var lt = el("span"); lt.textContent = r.label; l.appendChild(lt);
+  var m = el("span","meta"); m.textContent = r.meta; l.appendChild(m);
+  row.appendChild(l);
+
+  var track = el("div","track");
+  track.tabIndex = 0; track.setAttribute("role","img");
+  track.setAttribute("aria-label", r.label+": "+(r.bound?"up to ":"")+r.v+" visitors lost");
+  var bar = el("div","rbar");
+  bar.style.width = (r.v / RMAX * PLOT_R) + "%";
+  bar.style.background = r.top ? "var(--accent)" : "var(--deemph)";
+  if(r.bound) bar.style.opacity = ".5";
+  var bv = el("span","barval");
+  bv.textContent = (r.bound ? "≤" : "") + r.v;
+  bar.appendChild(bv);
+  track.appendChild(bar);
+  bindTip(track, function(){
+    return tipHTML((r.bound?"≤ ":"")+r.v+" visitors lost",
+      r.top ? role("--accent","#2a78d6") : role("--deemph","#c3c2b7"), r.label,
+      r.meta + (r.bound ? " · upper bound — no instrumentation past try-on" : ""));
+  });
+  row.appendChild(track);
+
+  var t = el("div","rtail");
+  t.textContent = (r.v / MAX * 100).toFixed(1) + "% of 165";
+  row.appendChild(t);
+  rankHost.appendChild(row);
+});
+
+// ─── failure-rate meters ───
+var IC = {
+  critical:'<svg class="statusIc" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="#d03b3b" stroke-width="1.6"/><path d="M8 4.4v4.4M8 11.1v.7" stroke="#d03b3b" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  warning:'<svg class="statusIc" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l6.2 11.4H1.8z" fill="none" stroke="#fab219" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 6v3.1M8 11.2v.7" stroke="#fab219" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  good:'<svg class="statusIc" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="#0ca30c" stroke-width="1.6"/><path d="M4.9 8.2l2 2 4.2-4.4" fill="none" stroke="#0ca30c" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+};
+var SEVLAB = {critical:"Critical", warning:"Warning", good:"Healthy"};
+var SEVVAR = {critical:"var(--critical)", warning:"var(--warning)", good:"var(--good)"};
+var SEVRGB = {critical:"208,59,59", warning:"250,178,25", good:"12,163,12"};
+
+var METERS = [
+  {name:"Upload completion gap", sev:"critical", pct:32.9, val:"32.9%",
+   foot:"24 of 73 upload attempts never completed. Mixed cause — OS picker cancel vs. cropper abandonment — and unsplittable, because handleCropCancel emits no event. P0."},
+  {name:"UPC → SKU table miss", sev:"critical", pct:21.3, val:"≤ 21.3%",
+   foot:"Up to 27 of 127 decoded barcodes were absent from sku_to_id.json (5,138 entries). This is restock drift. Upper bound: the event is shared with camera-permission denial. P0."},
+  {name:"Scan give-up rate", sev:"warning", pct:24.4, val:"24.4%",
+   foot:"10 of 41 visitors closed the scanner without ever obtaining a valid scan. Conflates 'could not decode' with 'changed my mind' — decode failure has no event."},
+  {name:"Scanner session failure", sev:"warning", pct:20.0, val:"20.0%",
+   foot:"25 of 125 scanner opens ended without a success. Retry burden is 3.05 opens per visitor — high friction for an in-store flow."},
+  {name:"Duke API product resolution", sev:"good", pct:94.3, val:"94.3% hit",
+   foot:"Only 6 of 106 lookups missed. The second lookup stage is the healthiest component in the stack — protect it through any redesign."},
+  {name:"Try-on intent conversion", sev:"good", pct:92.0, val:"92.0%",
+   foot:"23 of 25 visitors with a valid scan requested a try-on. Intent is not the constraint; the onboarding gates are."}
+];
+var mHost = document.getElementById("meters");
+METERS.forEach(function(m){
+  var w = el("div","meter");
+  var h = el("div","mhead");
+  var n = el("div","mname");
+  var ici = el("span"); ici.innerHTML = IC[m.sev]; n.appendChild(ici);
+  var nt = el("span"); nt.textContent = m.name; n.appendChild(nt);
+  h.appendChild(n);
+  var v = el("div","mval"); v.style.color = SEVVAR[m.sev]; v.textContent = m.val; h.appendChild(v);
+  w.appendChild(h);
+
+  var tr = el("div","mtrack");
+  tr.style.background = "rgba("+SEVRGB[m.sev]+",0.18)";
+  var f = el("div","mfill");
+  f.style.width = Math.max(2, m.pct) + "%";
+  f.style.background = SEVVAR[m.sev];
+  tr.appendChild(f);
+  tr.tabIndex = 0; tr.setAttribute("role","img");
+  tr.setAttribute("aria-label", m.name+": "+m.val+", severity "+SEVLAB[m.sev]);
+  bindTip(tr, function(){ return tipHTML(m.val, SEVVAR[m.sev], SEVLAB[m.sev]+" — "+m.name, m.foot); });
+  w.appendChild(tr);
+
+  var ft = el("div","mfoot");
+  var b = el("strong"); b.textContent = SEVLAB[m.sev] + ". ";
+  b.style.color = "var(--text-primary)";
+  ft.appendChild(b);
+  ft.appendChild(document.createTextNode(m.foot));
+  w.appendChild(ft);
+  mHost.appendChild(w);
+});
+
+// ─── tables ───
+function buildTable(id, cols, rows){
+  var t = document.getElementById(id);
+  var thead = el("thead"), tr = el("tr");
+  cols.forEach(function(c){ var th = el("th"); th.textContent = c; th.scope="col"; tr.appendChild(th); });
+  thead.appendChild(tr); t.appendChild(thead);
+  var tb = el("tbody");
+  rows.forEach(function(r){
+    var x = el("tr");
+    r.forEach(function(cell, i){
+      var td = el(i===0 ? "th" : "td");
+      if(i===0) td.scope = "row";
+      td.textContent = cell;
+      x.appendChild(td);
+    });
+    tb.appendChild(x);
+  });
+  t.appendChild(tb);
+}
+
+buildTable("t1", ["Stage","Event","Visitors","% of 165","Lost into stage","% lost"],
+  PIPE.filter(function(s){return !s.branchStart && !s.branchEnd;}).map(function(s){
+    return [s.label, s.meta, s.v, (s.v/MAX*100).toFixed(1)+"%",
+            s.loss==null ? "—" : (s.bound?"≤ ":"")+s.loss,
+            s.lossPct==null ? "—" : s.lossPct.toFixed(1)+"%"];
+  }));
+
+buildTable("t2", ["Gate","Transition","Visitors lost","% of 165"],
+  RANK.map(function(r){ return [r.label, r.meta, (r.bound?"≤ ":"")+r.v, (r.v/MAX*100).toFixed(1)+"%"]; }));
+
+buildTable("t3", ["Metric","Severity","Rate","Detail"],
+  METERS.map(function(m){ return [m.name, SEVLAB[m.sev], m.val, m.foot]; }));
+
+buildTable("t4", ["Event","Visitors","Total events","Events / visitor","Status"],
+  [["time_on_page",121,217,"1.79","—"],
+   ["picture_upload_attempt",45,73,"1.62","—"],
+   ["scan_attempt",41,125,"3.05","high retry burden"],
+   ["picture_upload_success",34,49,"1.44","—"],
+   ["product_found",25,100,"4.00","—"],
+   ["scan_success",25,100,"4.00","—"],
+   ["tryon_click",23,75,"3.26","—"],
+   ["fit_toggle",13,712,"54.77","total EXCLUDED — dev-contaminated"],
+   ["scan_failure",12,27,"2.25","two causes share this event"],
+   ["scan_give_up",10,12,"1.20","—"],
+   ["share_attempt",5,18,"3.60","—"],
+   ["size_guide_view",5,8,"1.60","—"],
+   ["tryon_success",3,63,"21.00","EXCLUDED — live 3 of 186 days"],
+   ["product_not_found",2,6,"3.00","—"]]);
+
+// ─── controls ───
+var tblBtn = document.getElementById("tblBtn"), tv = document.getElementById("tv");
+tblBtn.addEventListener("click", function(){
+  var on = tv.classList.toggle("on");
+  tblBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  if(on) tv.scrollIntoView({behavior:"smooth", block:"start"});
+});
+
+var thBtn = document.getElementById("thBtn");
+function sysDark(){ return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches; }
+var forced = null;
+function applyTheme(){
+  var dark = forced === null ? sysDark() : forced;
+  if(forced === null) document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", forced ? "dark" : "light");
+  thBtn.textContent = dark ? "Light" : "Dark";
+}
+thBtn.addEventListener("click", function(){
+  var dark = forced === null ? sysDark() : forced;
+  forced = !dark;
+  applyTheme();
+});
+applyTheme();
+window.addEventListener("scroll", hideTip, {passive:true});
+})();
+</script>
+</body>
+</html>
